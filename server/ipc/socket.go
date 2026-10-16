@@ -10,8 +10,8 @@ import (
 
 type Socket struct {
 	conn     net.Conn
-	Messages chan map[string]any // mpv sends NDJSON messages
-	Done     chan struct{}
+	messages chan map[string]any // mpv sends NDJSON messages
+	done     chan struct{}
 }
 
 func NewSocket(path string) (*Socket, error) {
@@ -23,8 +23,8 @@ func NewSocket(path string) (*Socket, error) {
 
 	s := &Socket{
 		conn:     conn,
-		Messages: make(chan map[string]any, 16),
-		Done:     make(chan struct{}),
+		messages: make(chan map[string]any, 16),
+		done:     make(chan struct{}),
 	}
 	go s.readLoop()
 
@@ -45,6 +45,14 @@ func (s *Socket) Send(payload any) error {
 
 }
 
+func (s *Socket) Messages() <-chan map[string]any {
+	return s.messages
+}
+
+func (s *Socket) Done() <-chan struct{} {
+	return s.done
+}
+
 func (s *Socket) Disconnect() {
 	if s.conn != nil {
 		s.conn.Close()
@@ -52,7 +60,7 @@ func (s *Socket) Disconnect() {
 }
 
 func (s *Socket) readLoop() {
-	defer close(s.Done)
+	defer close(s.done)
 
 	scanner := bufio.NewScanner(s.conn)
 	for scanner.Scan() {
@@ -63,6 +71,10 @@ func (s *Socket) readLoop() {
 			continue
 		}
 
-		s.Messages <- msg
+		select {
+		case s.messages <- msg:
+		case <-s.done:
+			return
+		}
 	}
 }

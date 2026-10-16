@@ -121,7 +121,7 @@ func TestReadLoop(t *testing.T) {
 			}
 
 			select {
-			case msg := <-socket.Messages:
+			case msg := <-socket.messages:
 				if msg["event"] != tc.expected {
 					t.Errorf("expected: %v, got: %v", tc.expected, msg["event"])
 				}
