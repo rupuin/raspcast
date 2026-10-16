@@ -1,6 +1,6 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -8,10 +8,10 @@ export default defineConfig({
   server: {
     port: 3141,
     proxy: {
-      '/auth': 'http://localhost:5173',
-      '/history': 'http://localhost:5173',
+      '/auth': 'http://localhost:3141',
+      '/history': 'http://localhost:3141',
       '/ws': {
-        target: 'ws://localhost:5173',
+        target: 'ws://localhost:3141',
         ws: true,
       },
     },
