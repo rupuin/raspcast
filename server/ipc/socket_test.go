@@ -31,7 +31,13 @@ func connectedSocket(t *testing.T) (*Socket, net.Conn) {
 	if err != nil {
 		t.Fatalf("connect socket: %v", err)
 	}
-	t.Cleanup(socket.Disconnect)
+
+	t.Cleanup(func() {
+		err := socket.Disconnect()
+		if err != nil {
+			t.Errorf("disconnect socket: %v", err)
+		}
+	})
 
 	peerConn, err := listener.Accept()
 	if err != nil {
@@ -190,7 +196,13 @@ func TestDisconnect_WithUnreadMessages(t *testing.T) {
 		done:     make(chan struct{}),
 		stop:     make(chan struct{}),
 	}
-	t.Cleanup(socket.Disconnect)
+
+	t.Cleanup(func() {
+		err := socket.Disconnect()
+		if err != nil {
+			t.Errorf("disconnect socket: %v", err)
+		}
+	})
 	t.Cleanup(func() { peerConn.Close() })
 
 	go socket.readLoop()

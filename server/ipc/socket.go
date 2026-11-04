@@ -17,6 +17,7 @@ type Socket struct {
 	done           chan struct{} // informs when readLoop exits
 	stop           chan struct{} // cancels message delivery
 	disconnectOnce sync.Once     // prevents repeated Disconnect() calls from closing stop twice
+	disconnectErr  error
 }
 
 // NewSocket connects to path and starts reading incoming lines.
@@ -47,7 +48,10 @@ func (s *Socket) Send(payload []byte) error {
 	// cloning to not modify the caller's buffer
 	framed := append(bytes.Clone(payload), '\n')
 	_, err := s.conn.Write(framed)
-	return err
+	if err != nil {
+		return fmt.Errorf("write to socket: %w", err)
+	}
+	return nil
 
 }
 
@@ -64,13 +68,17 @@ func (s *Socket) Done() <-chan struct{} {
 
 // Disconnect requests reader shutdown and closes the connection.
 // It is safe to call repeatedly. Use Done to await reader completion.
-func (s *Socket) Disconnect() {
+func (s *Socket) Disconnect() error {
 	if s.conn != nil {
 		s.disconnectOnce.Do(func() {
 			close(s.stop)
-			s.conn.Close()
+			s.disconnectErr = s.conn.Close()
 		})
 	}
+	if s.disconnectErr != nil {
+		return fmt.Errorf("disconnect socket: %w", s.disconnectErr)
+	}
+	return nil
 }
 
 func (s *Socket) readLoop() {
