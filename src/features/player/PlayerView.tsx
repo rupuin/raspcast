@@ -16,8 +16,8 @@ import {
 import {
   type ChangeEvent,
   type ClipboardEvent,
-  type SyntheticEvent,
   type FocusEvent,
+  type SyntheticEvent,
   useEffect,
   useReducer,
   useRef,
@@ -27,7 +27,7 @@ import { HistoryList } from '../history/HistoryList'
 import { playerCommand } from './commands'
 import { initialPlayerState, playerReducer } from './reducer'
 import { formatTime } from './utils'
-import { PlayerWsClient, getSocketUrl } from './ws'
+import { getSocketUrl, PlayerWsClient } from './ws'
 
 export function PlayerView() {
   const [state, dispatch] = useReducer(playerReducer, initialPlayerState)
@@ -196,7 +196,11 @@ export function PlayerView() {
               }`}
             />
             <span className="text-xs text-slate-500">
-              {state.connected ? 'Connected' : state.reconnecting ? 'Connecting…' : 'Offline'}
+              {state.connected
+                ? 'Connected'
+                : state.reconnecting
+                  ? 'Connecting…'
+                  : 'Offline'}
             </span>
           </div>
         </header>

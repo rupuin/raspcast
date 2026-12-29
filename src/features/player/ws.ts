@@ -11,6 +11,7 @@ export function getSocketUrl() {
 }
 
 export class PlayerWsClient {
+  private readonly url: string
   private ws: WebSocket | null = null
   private reconnectTimer: number | null = null
   private connectTimer: number | null = null
@@ -24,7 +25,9 @@ export class PlayerWsClient {
   onReconnecting?: () => void
   onClose?: () => void
 
-  constructor(private readonly url: string) {}
+  constructor(url: string) {
+    this.url = url
+  }
 
   connect() {
     this.manuallyClosed = false
@@ -219,10 +222,7 @@ export class PlayerWsClient {
     }
 
     const delay = this.reconnectDelay
-    this.reconnectDelay = Math.min(
-      this.reconnectDelay * 2,
-      maxReconnectDelayMs,
-    )
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, maxReconnectDelayMs)
 
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null
