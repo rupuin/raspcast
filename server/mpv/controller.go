@@ -2,287 +2,204 @@ package mpv
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os"
+	"sync/atomic"
 	"time"
 )
 
-const (
-	Ready       Kind   = "ready"
-	Stopped     Kind   = "stopped"
-	Property    Kind   = "property"
-	SOCKET_PATH string = "/tmp/mpv-socket"
-)
+const startupTimeout time.Duration = 10 * time.Second
 
-type Process interface {
-	Kill() error
-	Wait() (*os.ProcessState, error)
-}
+type Event interface{ isEvent() }
+type Loading struct{}
+type Loaded struct{}
+type Idle struct{}
+type Failed struct{ Reason string }
+type Title string
+type Position float64
+type Duration float64
+type Paused bool
+type Volume float64
 
-type Launcher interface {
-	Launch(url, socketPath string) (Process, error)
-}
+func (Loading) isEvent()  {}
+func (Loaded) isEvent()   {}
+func (Idle) isEvent()     {}
+func (Failed) isEvent()   {}
+func (Title) isEvent()    {}
+func (Position) isEvent() {}
+func (Duration) isEvent() {}
+func (Paused) isEvent()   {}
+func (Volume) isEvent()   {}
 
-type Kind string
-
-type Event struct {
-	Kind  Kind
-	Name  string
-	Value any
-}
-
-type actionKind string
-
-const (
-	actionStart actionKind = "start"
-	actionSend  actionKind = "send"
-	actionStop  actionKind = "stop"
-)
-
-type action struct {
-	kind    actionKind
-	url     string
-	command []any
-	reply   chan error
+var observedProperties = [8]string{
+	"media-title",
+	"time-pos",
+	"duration",
+	"pause",
+	"volume",
+	"track-list",
+	"sub-visibility",
+	"idle-active",
 }
 
 type Controller struct {
-	Events             <-chan Event
-	events             chan Event
-	actions            chan action
-	launcher           Launcher
-	runtime            *runtime
-	observedProperties []string
-	socketPath         string
-	cancelWorker       context.CancelFunc
+	events        chan Event
+	session       *session
+	nextRequestID atomic.Int64
 }
 
-func NewController(launcher Launcher, socketPath string) *Controller {
+func Launch(ctx context.Context) (*Controller, error) {
+	startupCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	session, err := startSession(startupCtx)
+	if err != nil {
+		return nil, fmt.Errorf("start mpv session: %w", err)
+	}
 	events := make(chan Event, 16)
 	c := &Controller{
-		Events:   events,
-		events:   events,
-		actions:  make(chan action, 16),
-		launcher: launcher,
-		observedProperties: []string{
-			"media-title",
-			"time-pos",
-			"duration",
-			"pause",
-			"volume",
-			"track-list",
-			"sub-visibility"},
-		socketPath: socketPath,
+		events:  events,
+		session: session,
 	}
-	go c.run()
-	return c
+
+	if err := c.subscribeToProperties(observedProperties); err != nil {
+		cleanupErr := c.session.close()
+		return nil, errors.Join(err, cleanupErr)
+	}
+
+	return c, nil
 }
 
-type workerState struct {
-	out  <-chan Event
-	done <-chan struct{}
-}
+func (c *Controller) Run(ctx context.Context) error {
+	defer close(c.events)
 
-func (c *Controller) run() {
-	var worker workerState
-
+	lines := c.session.lines()
 	for {
 		select {
-		case action := <-c.actions:
-			c.handleAction(action, &worker)
-		case event := <-worker.out:
-			c.handleWorkerEvent(event)
-		case <-worker.done:
-			c.handleWorkerDone(&worker)
-		}
-	}
-
-}
-
-func (c *Controller) Start(url string) error {
-	reply := make(chan error, 1)
-	c.actions <- action{kind: actionStart, url: url, reply: reply}
-	return <-reply
-}
-
-func (c *Controller) Send(cmd []any) {
-	c.actions <- action{kind: actionSend, command: cmd}
-}
-
-func (c *Controller) Stop() {
-	reply := make(chan error, 1)
-	c.actions <- action{kind: actionStop, reply: reply}
-	<-reply
-}
-
-func (c *Controller) handleStart(a action, w *workerState) {
-	if a.url == "" {
-		a.reply <- fmt.Errorf("no media url provided")
-		return
-	}
-
-	if c.runtime != nil && c.runtime.hasSocket() {
-		a.reply <- c.runtime.command([]any{"loadfile", a.url, "replace"})
-		return
-	}
-
-	if c.runtime == nil {
-		process, err := c.launcher.Launch(a.url, c.socketPath)
-		if err != nil {
-			a.reply <- err
-			return
-		}
-		c.runtime = newRuntime(process)
-	}
-
-	if w.done == nil {
-		c.startWorker(w)
-	}
-
-	a.reply <- nil
-}
-
-func (c *Controller) startWorker(w *workerState) {
-	out := make(chan Event, 16)
-	done := make(chan struct{})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancelWorker = cancel
-
-	w.out = out
-	w.done = done
-
-	rt := c.runtime
-	go c.runWorker(ctx, rt, out, done)
-}
-
-func (c *Controller) runWorker(
-	ctx context.Context,
-	rt *runtime,
-	out chan<- Event,
-	done chan<- struct{},
-) {
-	defer close(done)
-	sockCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	if err := rt.connect(sockCtx, c.socketPath); err != nil {
-		slog.Error("error waiting for socket open", "err", err)
-		return
-	}
-
-	if err := rt.observeProperties(c.observedProperties); err != nil {
-		slog.Error("error subscribing to properties", "err", err)
-		return
-	}
-
-	for {
-		select {
-		case msg := <-rt.messages():
-			event, ok := parseEvent(msg)
+		case <-ctx.Done():
+			return c.session.close()
+		case line, ok := <-lines:
 			if !ok {
+				err := c.session.close()
+				return errors.Join(errors.New("mpv session ended unexpectedly"), err)
+			}
+
+			decoded, err := decodeMessage(line)
+			if err != nil {
+				slog.Warn("decode mpv message", "err", err)
 				continue
 			}
-			select {
-			case out <- event:
-			case <-ctx.Done():
+
+			c.handleMessage(decoded)
+		}
+	}
+}
+
+func (c *Controller) Events() <-chan Event {
+	return c.events
+}
+
+func (c *Controller) LoadMedia(url string) error {
+	return c.sendCommand([]any{"loadfile", url, "replace"})
+}
+
+func (c *Controller) Stop() error {
+	return c.sendCommand([]any{"stop"})
+}
+
+func (c *Controller) TogglePause() error {
+	return c.sendCommand([]any{"cycle", "pause"})
+}
+
+func (c *Controller) SetVolume(percent float64) error {
+	return c.sendCommand([]any{"set_property", "volume", percent})
+}
+
+func (c *Controller) SeekToPercent(percent float64) error {
+	return c.sendCommand([]any{"seek", percent, "absolute-percent"})
+}
+
+func (c *Controller) SkipSeconds(seconds float64) error {
+	return c.sendCommand([]any{"seek", seconds, "relative"})
+}
+
+func (c *Controller) handleMessage(m message) {
+	switch m.Event {
+	// lifecycle
+	case "start-file":
+		c.events <- Loading{}
+	case "file-loaded":
+		c.events <- Loaded{}
+	case "end-file":
+		if m.Reason == "error" {
+			c.events <- Failed{Reason: m.FileError}
+		}
+	// reply
+	case "":
+		if m.Error != "success" {
+			slog.Warn("mpv reply", "request ID", m.RequestID, "err", m.Error)
+		}
+	// playback
+	case "property-change":
+		if m.Data == nil {
+			return
+		}
+		switch m.Name {
+		case "idle-active":
+			var isIdle bool
+			if err := json.Unmarshal(m.Data, &isIdle); err != nil {
+				slog.Error("decode mpv playback idle event", "err", err)
 				return
 			}
-		case <-rt.done():
-			return
-		case <-ctx.Done():
-			return
+			if isIdle {
+				c.events <- Idle{}
+			}
+		case "media-title":
+			emitProperty[Title](c.events, m.Data)
+		case "time-pos":
+			emitProperty[Position](c.events, m.Data)
+		case "duration":
+			emitProperty[Duration](c.events, m.Data)
+		case "pause":
+			emitProperty[Paused](c.events, m.Data)
+		case "volume":
+			emitProperty[Volume](c.events, m.Data)
+		}
+	default:
+		slog.Debug("ignored mpv event", "event", m.Event)
+	}
+}
+
+func (c *Controller) subscribeToProperties(props [8]string) error {
+	for i, prop := range props {
+		if err := c.sendCommand([]any{"observe_property", i + 1, prop}); err != nil {
+			return fmt.Errorf("observe property %q: %w", prop, err)
 		}
 	}
+	return nil
 }
 
-func (c *Controller) handleWorkerEvent(e Event) {
-	c.events <- e
+func (c *Controller) sendCommand(cmd []any) error {
+	r := request{
+		Command:   cmd,
+		RequestID: c.nextRequestID.Add(1),
+	}
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("serializing mpv request: %w", err)
+	}
+	if err := c.session.send(payload); err != nil {
+		return fmt.Errorf("send mpv request %d: %w", r.RequestID, err)
+	}
+	return nil
 }
 
-func (c *Controller) handleWorkerDone(worker *workerState) {
-	unexpected := c.cancelWorker != nil
-
-	worker.out = nil
-	worker.done = nil
-	c.cancelWorker = nil
-
-	if !unexpected {
+func emitProperty[T Event](events chan<- Event, data json.RawMessage) {
+	var prop T
+	if err := json.Unmarshal(data, &prop); err != nil {
+		slog.Error("decode mpv playback event", "type", fmt.Sprintf("%T", prop), "err", err)
 		return
 	}
-
-	if c.runtime != nil {
-		c.runtime = nil
-	}
-	c.events <- Event{Kind: Stopped}
-}
-
-func (c *Controller) handleAction(action action, worker *workerState) {
-	switch action.kind {
-	case actionStart:
-		c.handleStart(action, worker)
-	case actionSend:
-		c.handleSend(action.command)
-	case actionStop:
-		err := c.handleStop(worker)
-		if action.reply != nil {
-			action.reply <- err
-		}
-	}
-}
-
-func (c *Controller) handleSend(command []any) {
-	if c.runtime == nil {
-		slog.Warn("runtime not found; nothing to send")
-		return
-	}
-	if err := c.runtime.command(command); err != nil {
-		slog.Warn("runtime command failed", "err", err)
-	}
-}
-
-func (c *Controller) handleStop(worker *workerState) error {
-	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	if c.cancelWorker != nil {
-		c.cancelWorker()
-	}
-
-	if worker.done != nil {
-		<-worker.done
-	}
-
-	worker.out = nil
-	worker.done = nil
-	c.cancelWorker = nil
-
-	var stopErr error
-	if c.runtime != nil {
-		_, stopErr = c.runtime.stop(stopCtx)
-		c.runtime = nil
-	}
-
-	c.events <- Event{Kind: Stopped}
-	return stopErr
-}
-
-func parseEvent(msg map[string]any) (Event, bool) {
-	event, ok := msg["event"].(string)
-	if !ok {
-		return Event{}, false
-	}
-	if event == "file-loaded" {
-		return Event{Kind: Ready}, true
-	}
-	if event != "property-change" {
-		return Event{}, false
-	}
-	name, ok := msg["name"].(string)
-	if !ok {
-		return Event{}, false
-	}
-
-	return Event{Kind: Property, Name: name, Value: msg["data"]}, true
+	events <- prop
 }

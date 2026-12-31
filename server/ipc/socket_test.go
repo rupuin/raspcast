@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+// TODO: A Socket timeout regression test : use a peer that never reads, verify Send returns a deadline error and the Socket reader completes after disconnection. Existing tests don’t exercise that new failure path. Session lifecycle tests can remain deferred.
+
 func startFakeServer(t *testing.T) (path string, listener net.Listener) {
 	t.Helper()
 	path = fmt.Sprintf("/tmp/test-mpv-%d.sock", time.Now().UnixNano())
@@ -120,7 +122,7 @@ func TestReadLoop_DeliversLines(t *testing.T) {
 
 	for _, want := range []string{"hello", "world"} {
 		select {
-		case msg, ok := <-socket.Messages():
+		case msg, ok := <-socket.Lines():
 			if !ok {
 				t.Fatal("message channel closed unexpectedly")
 			}
@@ -154,7 +156,7 @@ func TestReadLoop_PeerCloses(t *testing.T) {
 	want := "goodbye"
 
 	select {
-	case msg, ok := <-socket.Messages():
+	case msg, ok := <-socket.Lines():
 		if !ok {
 			t.Fatal("messages closed before deliverinng last message")
 		}
@@ -166,7 +168,7 @@ func TestReadLoop_PeerCloses(t *testing.T) {
 	}
 
 	select {
-	case msg, ok := <-socket.Messages():
+	case msg, ok := <-socket.Lines():
 		if ok {
 			t.Fatalf("unexpected last message: %q", msg)
 		}

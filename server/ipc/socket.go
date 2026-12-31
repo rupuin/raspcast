@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 )
+
+const writeTimeout = time.Second
 
 // Socket exchanges newline-delimited payloads over a Unix connection.
 type Socket struct {
@@ -40,6 +43,7 @@ func NewSocket(path string) (*Socket, error) {
 }
 
 // Send writes one payload followed by a newline. Payload must not contain literal newlines.
+// The write is bounded and the socket disconnects if timeout is exceeded.
 func (s *Socket) Send(payload []byte) error {
 	if s.conn == nil {
 		return fmt.Errorf("socket not connected")
@@ -47,9 +51,19 @@ func (s *Socket) Send(payload []byte) error {
 
 	// cloning to not modify the caller's buffer
 	framed := append(bytes.Clone(payload), '\n')
+
+	if err := s.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		return errors.Join(
+			fmt.Errorf("set socket write deadline: %w", err),
+			s.Disconnect(),
+		)
+	}
 	_, err := s.conn.Write(framed)
 	if err != nil {
-		return fmt.Errorf("write to socket: %w", err)
+		return errors.Join(
+			fmt.Errorf("write to socket: %w", err),
+			s.Disconnect(),
+		)
 	}
 	return nil
 
@@ -57,7 +71,7 @@ func (s *Socket) Send(payload []byte) error {
 
 // Messages returns incoming lines without delimiters.
 // The channel closes when the reader exits; buffered lines remain readable.
-func (s *Socket) Messages() <-chan []byte {
+func (s *Socket) Lines() <-chan []byte {
 	return s.messages
 }
 
@@ -86,8 +100,8 @@ func (s *Socket) readLoop() {
 	defer close(s.messages) // tell consumers no more msgs will arrive
 
 	scanner := bufio.NewScanner(s.conn)
-	// TODO: inspect largest expected msg size, like track-list;
-	// consider setting it, e.g., scanner.Buffer(make([]byte, 4096), 1024*1024)
+	// allows lines up to 1MB, grows as it needs to
+	scanner.Buffer(nil, 1024*1024)
 	for scanner.Scan() {
 		msg := bytes.Clone(scanner.Bytes())
 

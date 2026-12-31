@@ -2,267 +2,138 @@ package player
 
 import (
 	"fmt"
-	"log/slog"
 	"sync"
 
 	"github.com/rupuin/raspcast/server/mpv"
 )
 
 type MpvController interface {
-	Start(url string) error
-	Stop()
-	Send(cmd []any)
+	LoadMedia(url string) error
+	Stop() error
+	TogglePause() error
+	SetVolume(percent float64) error
+	SeekToPercent(percent float64) error
+	SkipSeconds(seconds float64) error
 }
 
-type Kind string
+type Status string
 
 const (
-	Streaming Kind = "active"
-	Stopped   Kind = "stopped"
-	Position  Kind = "position"
-	Duration  Kind = "duration"
-	Paused    Kind = "paused"
-	Volume    Kind = "volume"
-	Title     Kind = "title"
-	Subtitles Kind = "subtitles"
+	Idle    Status = "idle"
+	Loading Status = "loading"
+	Loaded  Status = "loaded"
 )
 
-type ActionKind string
-
-const (
-	ActionPlay     ActionKind = "play"
-	ActionStop     ActionKind = "stop"
-	ActionPause    ActionKind = "pause"
-	ActionSeek     ActionKind = "seek"
-	ActionSkip     ActionKind = "skip"
-	ActionVolume   ActionKind = "volume"
-	ActionSnapshot ActionKind = "snapshot"
-)
-
-type Event struct {
-	Kind  Kind `json:"type"`
-	Value any  `json:"value,omitempty"`
+type CurrentMedia struct {
+	URL      string  `json:"url"`
+	Title    string  `json:"title"`
+	Position float64 `json:"position"`
+	Duration float64 `json:"duration"`
+	Paused   bool    `json:"paused"`
 }
 
 type State struct {
-	Streaming bool    `json:"streaming"`
-	URL       string  `json:"url"`
-	Position  float64 `json:"position"`
-	Duration  float64 `json:"duration"`
-	Paused    bool    `json:"paused"`
-	Volume    float64 `json:"volume"`
-	Title     string  `json:"title"`
-}
-
-type action struct {
-	kind  ActionKind
-	url   string
-	value float64
-	reply chan error
-	state chan State
+	Status    Status       `json:"status"`
+	Media     CurrentMedia `json:"media"`
+	Volume    float64      `json:"volume"`
+	LoadError string       `json:"loadError"`
 }
 
 type Player struct {
-	Events     chan Event
+	mu         sync.Mutex
 	ctrl       MpvController
 	ctrlEvents <-chan mpv.Event
-	actions    chan action
-	done       chan struct{}
-
-	state            State
-	pendingURL       string
-	desiredVolume    float64
-	hasDesiredVolume bool
-	shutdownOnce     sync.Once
+	state      State
+	changed    chan struct{}
+	pendingURL string
 }
 
 func New(ctrl MpvController, ctrlEvents <-chan mpv.Event) *Player {
-	p := &Player{
-		Events:     make(chan Event, 16),
-		actions:    make(chan action, 16),
-		done:       make(chan struct{}),
+	return &Player{
 		ctrl:       ctrl,
 		ctrlEvents: ctrlEvents,
+		state:      State{Status: Idle},
+		changed:    make(chan struct{}),
 	}
-	go p.run()
-	return p
 }
 
-func (p *Player) run() {
-	for {
-		select {
-		case event, ok := <-p.ctrlEvents:
-			if !ok {
-				return
-			}
-			p.handleEvent(event)
-		case action := <-p.actions:
-			p.handleAction(action)
-		case <-p.done:
-			return
-		}
+func (p *Player) Run() {
+	for event := range p.ctrlEvents {
+		p.update(event)
 	}
+}
+
+func (p *Player) State() (State, <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state, p.changed
 }
 
 func (p *Player) Play(url string) error {
-	reply := make(chan error, 1)
-	if !p.enqueue(action{kind: ActionPlay, url: url, reply: reply}) {
-		return fmt.Errorf("player shut down")
+	if url == "" {
+		return fmt.Errorf("empty media url")
 	}
-	return <-reply
+	p.mu.Lock()
+	p.pendingURL = url
+	p.mu.Unlock()
+
+	return p.ctrl.LoadMedia(url)
 }
 
-func (p *Player) Stop() {
-	p.enqueue(action{kind: ActionStop})
+func (p *Player) Stop() error {
+	return p.ctrl.Stop()
 }
 
-func (p *Player) Pause() {
-	p.enqueue(action{kind: ActionPause})
+func (p *Player) Pause() error {
+	return p.ctrl.TogglePause()
 }
 
-func (p *Player) Volume(val float64) {
-	p.enqueue(action{kind: ActionVolume, value: val})
+func (p *Player) Volume(val float64) error {
+	return p.ctrl.SetVolume(val)
 }
 
-func (p *Player) Seek(percent float64) {
-	p.enqueue(action{kind: ActionSeek, value: percent})
+func (p *Player) Seek(percent float64) error {
+	return p.ctrl.SeekToPercent(percent)
 }
 
-func (p *Player) Skip(seconds float64) {
-	p.enqueue(action{kind: ActionSkip, value: seconds})
+func (p *Player) Skip(seconds float64) error {
+	return p.ctrl.SkipSeconds(seconds)
 }
 
-func (p *Player) Snapshot() State {
-	state := make(chan State, 1)
-	if !p.enqueue(action{kind: ActionSnapshot, state: state}) {
-		return State{}
+func (p *Player) update(event mpv.Event) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	switch e := event.(type) {
+	case mpv.Loading:
+		p.state.Status = Loading
+		p.state.LoadError = ""
+		p.state.Media = CurrentMedia{URL: p.pendingURL}
+	case mpv.Loaded:
+		p.state.Status = Loaded
+	case mpv.Failed:
+		p.state.Status = Idle
+		p.state.LoadError = e.Reason
+	case mpv.Idle:
+		p.state.Status = Idle
+		p.state.Media = CurrentMedia{}
+	case mpv.Volume:
+		p.state.Volume = float64(e)
+	case mpv.Title:
+		p.state.Media.Title = string(e)
+	case mpv.Paused:
+		p.state.Media.Paused = bool(e)
+	case mpv.Position:
+		p.state.Media.Position = float64(e)
+	case mpv.Duration:
+		p.state.Media.Duration = float64(e)
 	}
-	return <-state
+
+	p.notifyChanged()
+
 }
 
-func (p *Player) Shutdown() {
-	p.shutdownOnce.Do(func() {
-		close(p.done)
-	})
-}
-
-func (p *Player) enqueue(action action) bool {
-	select {
-	case p.actions <- action:
-		return true
-	case <-p.done:
-		return false
-	}
-}
-
-func (p *Player) handleAction(action action) {
-	switch action.kind {
-	case ActionPlay:
-		p.play(action)
-	case ActionStop:
-		if p.state.Streaming {
-			p.ctrl.Stop()
-		}
-	case ActionPause:
-		if p.state.Streaming {
-			p.ctrl.Send([]any{"cycle", "pause"})
-		}
-	case ActionVolume:
-		p.desiredVolume = action.value
-		p.hasDesiredVolume = true
-		if p.state.Streaming {
-			p.ctrl.Send([]any{"set_property", "volume", action.value})
-		}
-	case ActionSeek:
-		if p.state.Streaming {
-			p.ctrl.Send([]any{"seek", action.value, "absolute-percent"})
-		}
-	case ActionSkip:
-		if p.state.Streaming {
-			p.ctrl.Send([]any{"seek", action.value, "relative"})
-		}
-	case ActionSnapshot:
-		action.state <- p.state
-	}
-}
-
-func (p *Player) play(action action) {
-	if action.url == "" {
-		action.reply <- fmt.Errorf("no media url provided")
-		return
-	}
-	p.pendingURL = action.url
-	action.reply <- p.ctrl.Start(action.url)
-}
-
-func (p *Player) handleEvent(e mpv.Event) {
-	switch e.Kind {
-	case mpv.Ready:
-		p.state.Streaming = true
-		p.state.URL = p.pendingURL
-		p.Events <- Event{Kind: Streaming, Value: p.pendingURL}
-		if p.hasDesiredVolume {
-			p.ctrl.Send([]any{"set_property", "volume", p.desiredVolume})
-		}
-	case mpv.Stopped:
-		p.state = State{}
-		p.Events <- Event{Kind: Stopped}
-	case mpv.Property:
-		p.handleProperty(e.Name, e.Value)
-	}
-}
-
-func cast[T any](val any, name string) (T, bool) {
-	v, ok := val.(T)
-	if !ok {
-		slog.Warn("unexpected property type", "name", name, "val", val)
-	}
-	return v, ok
-}
-
-func (p *Player) handleProperty(name string, val any) {
-	switch name {
-	case "media-title":
-		if v, ok := cast[string](val, name); ok {
-			if val == nil {
-				return
-			}
-			p.state.Title = v
-			p.Events <- Event{Kind: Title, Value: v}
-		}
-	case "time-pos":
-		if val == nil {
-			return
-		}
-		if v, ok := cast[float64](val, name); ok {
-			p.state.Position = v
-			p.Events <- Event{Kind: Position, Value: v}
-		}
-	case "duration":
-		if val == nil {
-			return
-		}
-		if v, ok := cast[float64](val, name); ok {
-			p.state.Duration = v
-			p.Events <- Event{Kind: Duration, Value: v}
-		}
-	case "volume":
-		if val == nil {
-			return
-		}
-		if v, ok := cast[float64](val, name); ok {
-			p.state.Volume = v
-			p.Events <- Event{Kind: Volume, Value: v}
-		}
-	case "pause":
-		if val == nil {
-			return
-		}
-		if v, ok := cast[bool](val, name); ok {
-			p.state.Paused = v
-			p.Events <- Event{Kind: Paused, Value: v}
-		}
-	case "track-list":
-	case "sub-visibility":
-	}
+func (p *Player) notifyChanged() {
+	close(p.changed)
+	p.changed = make(chan struct{})
 }

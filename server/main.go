@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/rupuin/raspcast/server/auth"
 	"github.com/rupuin/raspcast/server/history"
@@ -17,17 +16,15 @@ import (
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	pin := os.Getenv("PIN")
 	if pin == "" {
 		panic("PIN in env required")
 	}
 
 	historyPath := os.Getenv("HISTORY_STORE_PATH")
-	mpvLauncher := &mpv.ExecLauncher{}
-	mpvCtrl := mpv.NewController(mpvLauncher, mpv.SOCKET_PATH)
-	mpvPlayer := player.New(mpvCtrl, mpvCtrl.Events)
-	wsHub := ws.NewHub(mpvPlayer, mpvPlayer.Events)
-
 	var historyStore history.Store
 	if historyPath == "" {
 		slog.Warn("history store disabled: HISTORY_STORE_PATH not set")
@@ -40,6 +37,15 @@ func main() {
 		}
 	}
 
+	mpvCtrl, err := mpv.Launch(ctx)
+	if err != nil {
+		slog.Error("launch mpv", "err", err)
+		os.Exit(1)
+	}
+
+	mpvPlayer := player.New(mpvCtrl, mpvCtrl.Events())
+	wsHandler := ws.NewHandler(mpvPlayer)
+
 	historyHandler := history.NewHandler(historyStore)
 	sessionStore := auth.NewSessionStore()
 	authHandler := auth.NewHandler(sessionStore, pin)
@@ -48,46 +54,34 @@ func main() {
 	mux.HandleFunc("POST /auth", authHandler.Login)
 	mux.HandleFunc("GET /auth", authHandler.Check)
 	mux.HandleFunc("GET /history", authHandler.RequireAuth(historyHandler.List))
-	mux.HandleFunc("/ws", authHandler.RequireAuth(wsHub.ServeWS))
+	mux.HandleFunc("/ws", authHandler.RequireAuth(wsHandler.ServeWS))
 	mux.Handle("/", http.FileServer(http.Dir("./dist")))
-
-	go wsHub.Run()
 
 	srv := &http.Server{
 		Addr:    ":3141",
 		Handler: mux,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	go mpvPlayer.Run()
 
 	serverErr := make(chan error, 1)
-
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			serverErr <- err
-		}
+		serverErr <- srv.ListenAndServe()
+		stop()
 	}()
 
-	var runErr error
-	select {
-	case err := <-serverErr:
-		runErr = err
-	case <-ctx.Done():
-		slog.Info("shutting down")
+	mpvErr := mpvCtrl.Run(ctx)
+	srv.Close()
+	srvErr := <-serverErr
+
+	if mpvErr != nil {
+		slog.Error("run mpv", "err", mpvErr)
+		os.Exit(1)
 	}
 
-	mpvCtrl.Stop()
-	mpvPlayer.Shutdown()
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("shutdown server", "err", err)
+	if srvErr != http.ErrServerClosed {
+		slog.Error("run server", "err", srvErr)
+		os.Exit(1)
 	}
-	if runErr != nil {
-		slog.Error("run server", "err", runErr)
-		panic(runErr)
-	}
+
 }

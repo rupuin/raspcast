@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 type process struct {
@@ -15,27 +16,18 @@ type process struct {
 	waitErr error
 }
 
-func newProcess(socketPath string) (*process, error) {
+func startProcess(socketPath string) (*process, error) {
 	p := &process{done: make(chan struct{})}
-	if err := p.start(socketPath); err != nil {
-		return nil, err
-	}
-
-	go p.observeExit()
-
-	return p, nil
-}
-
-func (p *process) start(socketPath string) error {
 	args := buildArgs(socketPath)
 	cmd := exec.Command("mpv", args...)
 
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
-
 	p.mpv = cmd.Process
-	return nil
+	go p.observeExit()
+
+	return p, nil
 }
 
 func (p *process) observeExit() {
@@ -52,7 +44,7 @@ func (p *process) observeExit() {
 		"exit_code", p.state.ExitCode())
 }
 
-func (p *process) cleanup() error {
+func (p *process) terminate() error {
 	err := p.mpv.Kill()
 	if err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("kill mpv: %w", err)
@@ -65,6 +57,10 @@ func (p *process) cleanup() error {
 	return nil
 }
 
+func (p *process) requestExit() error {
+	return p.mpv.Signal(syscall.SIGTERM)
+}
+
 func buildArgs(socketPath string) []string {
 	return []string{
 		"--fullscreen",
@@ -72,7 +68,7 @@ func buildArgs(socketPath string) []string {
 		"--ytdl",
 		"--volume=80",
 		"--idle=yes",
-
+		"--reset-on-next-file=pause",
 		// HARDWARE ACCELERATION (RPi5)
 		"--hwdec=auto-safe",
 
