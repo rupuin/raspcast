@@ -11,8 +11,10 @@ Subtitle control and play history are partially built but not yet functional.
 ## Requirements
 
 - mpv
-- Go 1.22+
-- Bun (frontend build)
+- yt-dlp
+- Deno (optional, yt-dlp sometimes needs it for YouTube)
+- Go 1.22+ (build only)
+- Bun (build only)
 
 ## Setup
 
