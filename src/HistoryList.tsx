@@ -1,7 +1,6 @@
 import { Clock } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { getHistory } from './api'
-import type { HistoryItem } from './types'
+import { getHistory, type HistoryItem } from './api/history'
 
 interface Props {
   onPlay: (url: string) => void

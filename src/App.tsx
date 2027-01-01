@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { AuthView } from './features/auth/AuthView'
-import { checkAuth } from './features/auth/api'
-import { PlayerView } from './features/player/PlayerView'
+import { AuthView } from './AuthView'
+import { checkAuth } from './api/auth'
+import { PlayerView } from './PlayerView'
 
 type AuthState = 'checking' | 'anonymous' | 'authenticated'
 

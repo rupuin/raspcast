@@ -1,4 +1,10 @@
-import { type HistoryItem } from './types'
+export type HistoryItem = {
+  url: string
+  title?: string
+  resumePosition?: number
+  duration?: number
+  lastPlayedAt?: number
+}
 
 export async function getHistory(): Promise<HistoryItem[]> {
   const response = await fetch('/history')

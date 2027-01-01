@@ -1,6 +1,6 @@
-import { useState, type ChangeEvent, type SubmitEvent } from 'react'
 import { LockKeyhole, ShieldCheck } from 'lucide-react'
-import { login } from './api'
+import { type ChangeEvent, type SubmitEvent, useState } from 'react'
+import { login } from './api/auth'
 
 type AuthViewProps = {
   onSuccess: () => void
