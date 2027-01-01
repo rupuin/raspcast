@@ -15,6 +15,8 @@ import (
 	"github.com/rupuin/raspcast/server/ws"
 )
 
+const mpvSocketPath = "/tmp/mpv-socket"
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -37,7 +39,7 @@ func main() {
 		}
 	}
 
-	mpvCtrl, err := mpv.Launch(ctx)
+	mpvCtrl, err := mpv.Launch(ctx, mpvSocketPath)
 	if err != nil {
 		slog.Error("launch mpv", "err", err)
 		os.Exit(1)

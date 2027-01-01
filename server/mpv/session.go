@@ -9,7 +9,6 @@ import (
 	"github.com/rupuin/raspcast/server/ipc"
 )
 
-const socketPath string = "/tmp/mpv-socket"
 const exitTimeout time.Duration = 2 * time.Second
 
 type session struct {
@@ -17,7 +16,7 @@ type session struct {
 	socket  *ipc.Socket
 }
 
-func startSession(ctx context.Context) (*session, error) {
+func startSession(ctx context.Context, socketPath string) (*session, error) {
 	mpvProcess, err := startProcess(socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("start mpv process: %w", err)

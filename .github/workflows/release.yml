@@ -13,11 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run build
-      - run: go test ./history ./ipc
+      - run: go test ./...
         working-directory: server
       - run: go build -o ../raspcast .
         working-directory: server

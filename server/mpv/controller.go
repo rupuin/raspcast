@@ -50,10 +50,10 @@ type Controller struct {
 	nextRequestID atomic.Int64
 }
 
-func Launch(ctx context.Context) (*Controller, error) {
+func Launch(ctx context.Context, socketPath string) (*Controller, error) {
 	startupCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
-	session, err := startSession(startupCtx)
+	session, err := startSession(startupCtx, socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("start mpv session: %w", err)
 	}

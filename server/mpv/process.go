@@ -21,6 +21,9 @@ func startProcess(socketPath string) (*process, error) {
 	args := buildArgs(socketPath)
 	cmd := exec.Command("mpv", args...)
 
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -65,33 +68,26 @@ func buildArgs(socketPath string) []string {
 	return []string{
 		"--fullscreen",
 		"--input-ipc-server=" + socketPath,
-		"--ytdl",
 		"--volume=80",
 		"--idle=yes",
+		"--quiet",
 		"--reset-on-next-file=pause",
-		// HARDWARE ACCELERATION (RPi5)
+
+		// PERFORMANCE - the default profile drops frames at 60fps on RPi5
+		"--profile=fast",
+
+		// HARDWARE ACCELERATION - RPi5 has none for H.264, may help with HEVC files
 		"--hwdec=auto-safe",
 
 		// CACHING - pause if buffer runs low instead of slow-mo
-		"--cache=yes",
-		"--cache-secs=60",
 		"--cache-pause-initial=yes",
 		"--cache-pause-wait=3",
-		"--demuxer-max-bytes=300MiB",
-		"--demuxer-max-back-bytes=150MiB",
-		"--demuxer-readahead-secs=60",
-
-		// PERFORMANCE
-		"--framedrop=vo",
-
-		// AUDIO
-		// "--audio-buffer=1",
 
 		// NETWORK
 		"--network-timeout=30",
 		"--force-seekable=yes",
 
-		// YOUTUBE: Prefer H.264 (hardware decoded) over VP9/AV1
-		"--ytdl-format=bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio/best[height<=1080]",
+		// YOUTUBE: Prefer H.264 (cheap to decode in software), then any codec up to 1080p
+		"--ytdl-format=bestvideo[height<=1080][vcodec^=avc1]+bestaudio/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
 	}
 }
