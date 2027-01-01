@@ -1,0 +1,31 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run build
+      - run: go test ./history ./ipc
+        working-directory: server
+      - run: go build -o ../raspcast .
+        working-directory: server
+        env:
+          CGO_ENABLED: 0
+          GOOS: linux
+          GOARCH: arm64
+      - run: tar -czf raspcast-linux-arm64.tar.gz raspcast dist
+      - run: gh release create "$GITHUB_REF_NAME" raspcast-linux-arm64.tar.gz --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -46,15 +46,15 @@ sudo systemctl enable --now raspcast
 
 The service file assumes user `rupuin` and path `/home/rupuin/raspcast`. Edit `raspcast.service` to match your username and source code dir before copying.
 
-## Deploying updates
+## Updating
 
-Make the `deploy.sh` script executable. Then from the Pi run:
+On the Pi, run:
 
 ```sh
-./deploy.sh
+./update.sh
 ```
 
-This pulls latest changes, rebuilds frontend and server, and restarts the systemd service.
+This downloads the latest release and restarts the systemd service.
 
 ## Usage
 
