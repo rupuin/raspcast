@@ -1,18 +1,21 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 )
 
 type Handler struct {
-	store *SessionStore
+	token string
 	pin   string
 }
 
-func NewHandler(store *SessionStore, pin string) *Handler {
+func NewHandler(pin string) *Handler {
 	return &Handler{
-		store: store,
+		token: sessionToken(pin),
 		pin:   pin,
 	}
 }
@@ -32,10 +35,9 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token := h.store.create()
 	http.SetCookie(w, &http.Cookie{
 		Name:     "session",
-		Value:    token,
+		Value:    h.token,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   365 * 24 * 3600,
@@ -46,19 +48,28 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Check(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie("session")
-	authenticated := err == nil && h.store.valid(cookie.Value)
+	authenticated := h.hasValidToken(r)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]bool{"authenticated": authenticated})
 }
 
 func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie("session")
-		if err != nil || !h.store.valid(cookie.Value) {
+		if !h.hasValidToken(r) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		next(w, r)
 	}
+}
+
+func (h *Handler) hasValidToken(r *http.Request) bool {
+	cookie, err := r.Cookie("session")
+	return err == nil && hmac.Equal([]byte(cookie.Value), []byte(h.token))
+}
+
+func sessionToken(pin string) string {
+	mac := hmac.New(sha256.New, []byte(pin))
+	mac.Write([]byte("raspcast-session"))
+	return hex.EncodeToString(mac.Sum(nil))
 }

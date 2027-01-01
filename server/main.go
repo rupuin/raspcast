@@ -49,8 +49,7 @@ func main() {
 	wsHandler := ws.NewHandler(mpvPlayer)
 
 	historyHandler := history.NewHandler(historyStore)
-	sessionStore := auth.NewSessionStore()
-	authHandler := auth.NewHandler(sessionStore, pin)
+	authHandler := auth.NewHandler(pin)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /auth", authHandler.Login)
