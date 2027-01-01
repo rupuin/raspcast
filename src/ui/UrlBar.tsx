@@ -72,6 +72,7 @@ export function UrlBar({ status, mediaUrl, onPlay }: Props) {
           type="url"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
           onPaste={handlePaste}
           placeholder="Paste media URL..."
         />
