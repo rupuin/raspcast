@@ -19,45 +19,41 @@ export type PlayerState = {
   loadError: string
 }
 
-export const initialPlayer: PlayerState = {
+export const initialPlayerState: PlayerState = {
   status: 'idle',
   media: { url: '', title: '', position: 0, duration: 0, paused: false },
   volume: 100,
   loadError: '',
 }
 
-export function getSocketUrl() {
+function getSocketUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${protocol}//${window.location.host}/ws`
 }
 
 type Handlers = {
-  onOpen: () => void
-  onConnecting: () => void
+  onConnected: () => void
+  onDisconnected: () => void
   onState: (state: PlayerState) => void
 }
 
-export class PlayerWsClient {
-  private readonly url: string
+export class PlayerClient {
   private readonly handlers: Handlers
   private socket: WebSocket | null = null
   private retryTimer: number | undefined
 
-  constructor(url: string, handlers: Handlers) {
-    this.url = url
+  constructor(handlers: Handlers) {
     this.handlers = handlers
   }
 
   connect() {
     document.addEventListener('visibilitychange', this.handleVisibility)
-    window.addEventListener('online', this.open)
-    this.open()
+    this.openSocket()
   }
 
   disconnect() {
     document.removeEventListener('visibilitychange', this.handleVisibility)
-    window.removeEventListener('online', this.open)
-    this.close()
+    this.closeSocket()
   }
 
   send(cmd: PlayerCommand) {
@@ -68,20 +64,35 @@ export class PlayerWsClient {
 
   private handleVisibility = () => {
     if (document.hidden) {
-      this.close()
-    } else this.open()
+      this.closeSocket()
+    } else this.openSocket()
   }
 
-  private open = () => {
-    this.close()
-    this.handlers.onConnecting()
+  private openSocket() {
+    this.closeSocket()
 
-    this.socket = new WebSocket(this.url)
+    const socket = new WebSocket(getSocketUrl())
+    this.socket = socket
+
+    this.socket.addEventListener('open', () => {
+      this.handlers.onConnected()
+    })
+
+    this.socket.addEventListener('message', (event) => {
+      this.handlers.onState(JSON.parse(event.data))
+    })
+
+    this.socket.addEventListener('close', () => {
+      if (socket !== this.socket) return
+      this.handlers.onDisconnected()
+      this.retryTimer = setTimeout(() => this.openSocket(), 1000)
+    })
   }
 
-  private close() {
+  private closeSocket() {
     clearTimeout(this.retryTimer)
     this.socket?.close()
     this.socket = null
+    this.handlers.onDisconnected()
   }
 }
